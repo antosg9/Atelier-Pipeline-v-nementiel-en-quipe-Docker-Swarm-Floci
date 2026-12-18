@@ -1,70 +1,53 @@
-# 📜 Contrat d'interface — v1
+# Contrat d’interface — v1
 
-> Source de vérité partagée par l'API, le worker, la plateforme et la CI.
-> À remplir **ensemble** en séquence 0, puis à valider dans l'issue « Contrat d'interface v1 »
-> (template `📜 Contrat d'interface`). Toute modification ultérieure passe par une PR relue
-> par les rôles concernés.
+> Source de vérité partagée par l'API, le worker, la plateforme et la CI. Toute modification
+> ultérieure passe par une PR relue par les rôles concernés.
 >
 > Validé par : API ☐ · Worker ☐ · Plateforme ☐ · CI & Ops ☐
 
-## Ressources AWS (Floci)
-
 | Élément | Valeur |
 |---|---|
-| Endpoint (dans le réseau Docker) | `http://floci:4566` |
-| Région | `us-east-1` |
-| Bucket S3 | `uploads` |
-| Queue SQS | `jobs` |
-| Dead-letter queue | `jobs-dlq`, `maxReceiveCount=` … |
-| Table DynamoDB | `results`, clé de partition … |
-| Clé S3 d'un fichier | … |
+| Endpoint interne | `http://floci:4566`, `us-east-1` |
+| S3 | bucket `uploads`, clé `<job_id>/<nom_nettoyé>` |
+| SQS | `jobs`, visibilité 120 s, long polling 10 s |
+| DLQ | `jobs-dlq`, `maxReceiveCount=3` |
+| DynamoDB | `results`, clé de partition `job_id` (`S`), `PAY_PER_REQUEST` |
 
-## Message SQS (JSON, publié par l'API)
+## Message SQS
 
 ```json
-{
-  "job_id": "…",
-  "…": "…"
-}
+{"job_id":"<uuid>","bucket":"uploads","key":"<uuid>/rapport.txt","submitted_at":"2026-12-18T09:00:00+00:00"}
 ```
 
-## Item DynamoDB (`results`)
+Les trois premiers champs sont des chaînes non vides et obligatoires ; `submitted_at` est l’horodatage UTC fourni par l’API.
 
-| Attribut | Type | Écrit par | Remarque |
-|---|---|---|---|
-| `job_id` | S | | clé de partition |
-| `status` | S | | valeurs possibles : … |
-| … | | | |
+## États et données
 
-## API HTTP (port 8000)
+- `PENDING` : `job_id`, `status`, `filename`, `submitted_at`. Écrit après la conservation S3 et avant la publication.
+- `DONE` : données précédentes, plus `processed_at`, `lines`, `words`, `bytes` et `sha256`.
+- `FAILED` : objet S3 absent signalé comme erreur définitive, `processed_at` et `error` ; accusé après l’écriture.
+- JSON invalide ou message incomplet : pas d’accusé ; la politique SQS déplace le message en DLQ. Une DLQ ne change pas DynamoDB automatiquement. Hors erreur définitive identifiée, un job peut rester `PENDING` : la réconciliation automatique n’est pas incluse.
+- `lines` repose sur `str.splitlines()`, `words` sur `str.split()` après décodage UTF-8 avec remplacement. `bytes` et `sha256` portent sur les octets originaux. Pas d’extraction PDF/DOCX.
+- L’écriture conditionnelle du premier état terminal évite qu’une livraison tardive ne le remplace.
 
-| Route | Requête | Réponses |
-|---|---|---|
-| `POST /upload` | | |
-| `GET /status/<job_id>` | | |
-| `GET /healthz` | | |
-| `GET /metrics` | | |
+## HTTP
 
-## Gestion des erreurs du worker
-
-| Cas | Décision |
+| Route | Contrat |
 |---|---|
-| Succès | |
-| Fichier S3 absent | |
-| Message illisible | |
+| `POST /upload` | multipart `file` ; `202 {job_id}` ; `400` si absent ; `413` si requête > 10 Mio ; `503` si dépendance indisponible |
+| `GET /status/<job_id>` | `200` item, `404` inconnu, `503` base indisponible |
+| `GET /healthz` | `200 {status:"ok", version}` si bucket, queue et table joignables ; sinon `503` |
+| `GET /metrics` | métriques Prometheus |
 
-## Métriques Prometheus
+Le code ne retourne pas de reçu si AWS n’a pas confirmé le chemin d’acceptation. Les trois opérations ne sont pas transactionnelles : une erreur peut laisser un objet ou une fiche à réconcilier.
 
-| Service | Port | Métriques |
-|---|---|---|
-| API | | |
-| Worker | | |
+## Métriques, paramètres et secrets
 
-## Configuration commune
-
-| Variable | Défaut |
+| Composant | Métriques |
 |---|---|
-| `AWS_ENDPOINT_URL` | |
-| … | |
+| API `:8000/metrics` | `uploads_total`, `http_requests_total{route,code}` (hors santé et métriques), `upload_bytes` |
+| Worker `:9100/metrics` | `jobs_processed_total`, `jobs_failed_total` (tentatives), `job_processing_seconds` |
 
-**Secrets** : noms des Docker secrets, chemin de lecture, comportement si absents : …
+Variables : `AWS_ENDPOINT_URL`, `AWS_DEFAULT_REGION`, `BUCKET_NAME`, `QUEUE_NAME`, `TABLE_NAME`, `APP_VERSION` (API), `METRICS_PORT` (worker), `SECRETS_DIR` (`/run/secrets` par défaut).
+
+En Swarm, `aws_access_key_id` et `aws_secret_access_key` sont montés comme secrets. En Compose, repli sur `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` avec les identifiants factices de Floci.
