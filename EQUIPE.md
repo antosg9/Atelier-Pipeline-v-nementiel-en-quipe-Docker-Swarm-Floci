@@ -16,7 +16,7 @@
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
-| @LOGIN_WORKER | Worker | <nom prénom> |
+| @Danymike1 | Worker | Damien M. |
 
 ### Rôle 3 — Plateforme
 
