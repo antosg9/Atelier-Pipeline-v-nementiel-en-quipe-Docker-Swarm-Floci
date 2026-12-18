@@ -10,7 +10,7 @@
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
-| @LOGIN_API | API | <nom prénom> |
+| @MrMaxFR | API | Maxime Hillebrand-Lambert |
 
 ### Rôle 2 — Worker
 
