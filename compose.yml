@@ -11,19 +11,24 @@ x-aws-env: &aws-env
   QUEUE_NAME: jobs
   TABLE_NAME: results
 
-# TODO(infra): durcir api et worker avec cette ancre (à fusionner avec `<<: *hardening`) :
-#   user "10001", cap_drop [ALL], read_only true + tmpfs /tmp, security_opt no-new-privileges:true
-x-hardening: &hardening {}
+x-hardening: &hardening
+  user: "10001:10001"
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
 
 services:
   floci:
     image: floci/floci:2.6.0
     environment:
       FLOCI_HOSTNAME: floci             # sinon les QueueUrl SQS pointent vers localhost
-      # TODO(infra): activer la persistance (FLOCI_STORAGE_MODE, FLOCI_STORAGE_PERSISTENT_PATH)
+      FLOCI_STORAGE_MODE: persistent
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
     ports:
       - "127.0.0.1:4566:4566"          # pratique pour déboguer avec `aws --endpoint-url`
-    # TODO(infra): monter le named volume floci-data et n'attacher Floci qu'au réseau back
+    volumes: [floci-data:/app/data]
+    networks: [back]
     # healthcheck : fourni par l'image Floci (GET /_floci/init)
 
   init:
@@ -36,6 +41,7 @@ services:
       floci:
         condition: service_healthy
     restart: "no"
+    networks: [back]
 
   api:
     build:
@@ -46,11 +52,11 @@ services:
     <<: *hardening
     environment: *aws-env
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       init:
         condition: service_completed_successfully
-    # TODO(infra): l'API parle aux clients (front) ET à Floci (back)
+    networks: [front, back]
 
   worker:
     build: ./worker
@@ -61,14 +67,16 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
-    # TODO(infra): le worker ne doit être joignable QUE depuis le réseau back
+    networks: [back]
 
   prometheus:
     image: prom/prometheus:v3.16.0
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks: [front, back]
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
 
   grafana:
     image: grafana/grafana:13.3.2
@@ -78,11 +86,19 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     volumes:
+      - grafana-data:/var/lib/grafana
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on: [prometheus]
+    networks: [front]
 
-# TODO(infra): déclarer les réseaux front et back, et les named volumes
-#   floci-data, prometheus-data, grafana-data.
+networks:
+  front:
+  back:
+
+volumes:
+  floci-data:
+  prometheus-data:
+  grafana-data:
